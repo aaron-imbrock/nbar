@@ -39,4 +39,7 @@ uninstall:
 		echo "Kept $(DESTDIR)$(SYSCONFDIR)/nbar/$(CONF)"; \
 	fi
 
+kill:
+	-pkill -x $(PROG)
+
 .PHONY: all install uninstall
