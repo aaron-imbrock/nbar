@@ -1,14 +1,16 @@
 #!/bin/sh
 #
-# nbar -- system status for NetBSD.
+# nbar -- system status for NetBSD and Debian.
 #
 
 VERSION=1.2
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
-PATH=${PATH}:/usr/X11R7/bin:/usr/pkg/bin
+PATH=${PATH}:/usr/X11R7/bin:/usr/pkg/bin:/usr/local/bin
 LC_NUMERIC=C
 export PATH LC_NUMERIC
+
+OS=$(uname -s)
 
 usage()
 {
@@ -30,7 +32,7 @@ Fields:
   mem         Physical memory usage
   net         Default-route IPv4 interface and address
   batt        Battery charge and state
-  vol         Master volume
+  vol         Master volume (NetBSD only)
   disk        Filesystem usage
   clock       Date and time
 EOF
@@ -126,7 +128,7 @@ INTERVAL=${INTERVAL:-2}
 HOST_FIELDS=${HOST_FIELDS:-vendor,version}
 TITLELEN=${TITLELEN:-40}
 DISK=${DISK:-/}
-BATTERIES=${BATTERIES:-bat0}
+BATTERIES=${BATTERIES:-all}
 MIXER=${MIXER:-outputs.master}
 DATEFMT=${DATEFMT:-'%a %H:%M'}
 FIELDS=${FIELDS:-host,wm,desktop,cpu,mem,net,batt,vol,disk,clock}
@@ -269,12 +271,22 @@ clean()
 
 title()
 {
-	awk -v max="$TITLELEN" '
-		length($0) > max {
-			print substr($0, 1, max - 3) "..."
-			next
+	# Count characters by skipping UTF-8 continuation bytes, as not
+	# every awk (e.g. mawk) is multibyte aware.
+	LC_ALL=C awk -v max="$TITLELEN" '
+		{
+			n = 0
+			for (i = 1; i <= length($0); i++) {
+				if (substr($0, i, 1) ~ /[\200-\277]/)
+					continue
+				if (++n == max - 2)
+					cut = i - 1
+			}
+			if (n > max)
+				print substr($0, 1, cut) "..."
+			else
+				print
 		}
-		{ print }
 	'
 }
 
@@ -310,12 +322,25 @@ if has_field host; then
 			host_fields=${host_fields#*,}
 
 			case "$field" in
-			vendor) oid=machdep.dmi.system-vendor ;;
-			product) oid=machdep.dmi.system-product ;;
-			version) oid=machdep.dmi.system-version ;;
+			vendor)
+				oid=machdep.dmi.system-vendor
+				dmi=sys_vendor
+				;;
+			product)
+				oid=machdep.dmi.system-product
+				dmi=product_name
+				;;
+			version)
+				oid=machdep.dmi.system-version
+				dmi=product_version
+				;;
 			esac
 
-			value=$(sysctl -n "$oid" 2>/dev/null) || continue
+			if [ "$OS" = Linux ]; then
+				value=$(cat "/sys/class/dmi/id/$dmi" 2>/dev/null)
+			else
+				value=$(sysctl -n "$oid" 2>/dev/null)
+			fi || continue
 			[ -n "$value" ] || continue
 
 			HOST="${HOST}${HOST:+ }${value}"
@@ -348,10 +373,10 @@ wm()
 	if [ -z "$wm_name" ]; then
 		wm_name=$(ps -ax -o ucomm= 2>/dev/null |
 		    awk '
-			$1 ~ /^(ctwm|twm|cwm|dwm|spectrwm|i3|bspwm|awesome|\
-				xmonad|herbstluftwm|openbox|fluxbox|fvwm|\
-				fvwm3|icewm|jwm|windowmaker|wmaker|pekwm|\
-				9wm|evilwm|2bwm|ratpoison)$/ {
+			$1 ~ /^(ctwm|twm|cwm|dwm|spectrwm|i3|bspwm|awesome)$/ ||
+			$1 ~ /^(xmonad|herbstluftwm|openbox|fluxbox|fvwm)$/ ||
+			$1 ~ /^(fvwm3|icewm|jwm|windowmaker|wmaker|pekwm)$/ ||
+			$1 ~ /^(9wm|evilwm|2bwm|ratpoison)$/ {
 				print $1
 				exit
 			}')
@@ -390,6 +415,43 @@ desktop()
 	    "${desk_id:-?}" "${desk_win:-Desktop}"
 }
 
+# Print Linux temperature and battery readings in envstat(8) format.
+linux_sensors()
+{
+	for hwmon in /sys/class/hwmon/hwmon*
+	do
+		case "$(cat "$hwmon/name" 2>/dev/null)" in
+		coretemp|k10temp|zenpower|cpu_thermal) ;;
+		*) continue ;;
+		esac
+
+		cat "$hwmon"/temp*_input 2>/dev/null |
+		    awk '{ printf "cpu0 temperature: %.3f\n", $1 / 1000 }'
+	done
+
+	for supply in /sys/class/power_supply/*
+	do
+		if [ "$(cat "$supply/type" 2>/dev/null)" = Mains ]; then
+			echo '[acpiacad0]'
+			[ "$(cat "$supply/online" 2>/dev/null)" = 1 ] &&
+			    echo 'connected: TRUE' || echo 'connected: FALSE'
+			continue
+		fi
+
+		case "${supply##*/}" in
+		BAT[0-9]*) ;;
+		*) continue ;;
+		esac
+
+		printf '[acpibat%s]\n' "${supply##*/BAT}"
+		[ "$(cat "$supply/present" 2>/dev/null)" = 1 ] &&
+		    echo 'present: TRUE'
+		[ "$(cat "$supply/status" 2>/dev/null)" = Charging ] &&
+		    echo 'charging: TRUE'
+		printf 'charge: (%s%%)\n' "$(cat "$supply/capacity" 2>/dev/null)"
+	done
+}
+
 cpu()
 {
 	CPU_LOAD=
@@ -397,33 +459,44 @@ cpu()
 	CPU_LOAD_COLOR=$fg
 	CPU_TEMP_COLOR=$fg
 
-	cpu_data=$(sysctl -n kern.cp_time 2>/dev/null |
-	    awk '
-		BEGIN {
-			expected = "user nice sys intr idle"
-			n = split(expected, names, " ")
-		}
-
-		{
-			for (i = 1; i <= n; i++) {
-				if (match($0, names[i] " = [0-9]+") == 0)
-					exit
-
-				value = substr($0, RSTART, RLENGTH)
-				sub(/^.* = /, "", value)
-
-				counter[i] = value
+	if [ "$OS" = Linux ]; then
+		# iowait counts as idle; irq, softirq and steal as interrupt.
+		cpu_data=$(awk '
+			$1 == "cpu" {
+				printf "%s %s %s %.0f %.0f\n", $2, $3, $4,
+				    $7 + $8 + $9, $5 + $6
+				exit
+			}
+		' /proc/stat)
+	else
+		cpu_data=$(sysctl -n kern.cp_time 2>/dev/null |
+		    awk '
+			BEGIN {
+				expected = "user nice sys intr idle"
+				n = split(expected, names, " ")
 			}
 
-			printf "%s", counter[1]
+			{
+				for (i = 1; i <= n; i++) {
+					if (match($0, names[i] " = [0-9]+") == 0)
+						exit
 
-			for (i = 2; i <= n; i++)
-				printf " %s", counter[i]
+					value = substr($0, RSTART, RLENGTH)
+					sub(/^.* = /, "", value)
 
-			printf "\n"
-			exit
-		}
-	    ')
+					counter[i] = value
+				}
+
+				printf "%s", counter[1]
+
+				for (i = 2; i <= n; i++)
+					printf " %s", counter[i]
+
+				printf "\n"
+				exit
+			}
+		    ')
+	fi
 
 	IFS=' ' read -r cpu_user cpu_nice cpu_sys \
 	    cpu_intr cpu_idle <<EOF
@@ -520,21 +593,34 @@ EOF
 
 mem()
 {
-	mem_pages=$(vmstat -s | awk '
-		$2 == "pages" {
-			if ($3 == "active")
-				active = $1
-			else if ($3 == "wired")
-				wired = $1
-			else if ($3 == "paging")
-				paging = $1
-		}
-		END {
-			if (active == "" || wired == "" || paging == "")
-				exit 1
-			printf "%.0f\n", active + wired + paging
-		}
-	') || return
+	if [ "$OS" = Linux ]; then
+		# /proc/meminfo is in kB, so PAGESIZE is set to 1024.
+		mem_pages=$(awk '
+			$1 == "MemTotal:" { total = $2 }
+			$1 == "MemAvailable:" { avail = $2 }
+			END {
+				if (total == "" || avail == "")
+					exit 1
+				printf "%.0f\n", total - avail
+			}
+		' /proc/meminfo)
+	else
+		mem_pages=$(vmstat -s | awk '
+			$2 == "pages" {
+				if ($3 == "active")
+					active = $1
+				else if ($3 == "wired")
+					wired = $1
+				else if ($3 == "paging")
+					paging = $1
+			}
+			END {
+				if (active == "" || wired == "" || paging == "")
+					exit 1
+				printf "%.0f\n", active + wired + paging
+			}
+		')
+	fi || return
 
 	case "$MEMTOTAL:$PAGESIZE" in
 	*[!0-9:]*|:*|*:) return ;;
@@ -565,6 +651,19 @@ mem()
 
 network()
 {
+	if [ "$OS" = Linux ]; then
+		net_iface=$(ip -4 route show default 2>/dev/null |
+		    sed -n 's/.* dev \([^ ]*\).*/\1/p;q')
+
+		[ -n "$net_iface" ] || return
+
+		net_ip=$(ip -4 -o addr show dev "$net_iface" 2>/dev/null |
+		    awk '{ print $4; exit }')
+
+		[ -n "$net_ip" ] && printf '%s %s\n' "$net_iface" "$net_ip"
+		return
+	fi
+
 	net_iface=$(route -n get default 2>/dev/null |
 	    awk '$1 == "interface:" { print $2; exit }')
 
@@ -679,6 +778,9 @@ battery()
 
 volume()
 {
+	# Only NetBSD mixers are supported.
+	[ "$OS" = Linux ] && return
+
 	mixerctl -n "$MIXER" 2>/dev/null | awk -F, '
 		NF==1 || NF==2 {
 			sum=0
@@ -744,7 +846,11 @@ statusbar()
 	right=
 
 	if has_field cpu || has_field batt; then
-		sensors=$(envstat 2>/dev/null)
+		if [ "$OS" = Linux ]; then
+			sensors=$(linux_sensors)
+		else
+			sensors=$(envstat 2>/dev/null)
+		fi
 	else
 		sensors=
 	fi
@@ -794,7 +900,7 @@ statusbar()
 
 		if [ -n "$CPU_LOAD" ]; then
 			cpu_info="%{F${CPU_LOAD_COLOR}}"
-			cpu_info="${cpu_info}$(printf '%3s%%' "$CPU_LOAD")"
+			cpu_info="${cpu_info}$(printf '%3s%%%%' "$CPU_LOAD")"
 		fi
 
 		if [ -n "$CPU_TEMP" ]; then
@@ -839,15 +945,21 @@ if has_field wm; then
 fi
 
 if has_field mem; then
-	MEMTOTAL=$(sysctl -n hw.physmem64 2>/dev/null)
+	if [ "$OS" = Linux ]; then
+		MEMTOTAL=$(awk '$1 == "MemTotal:" {
+			printf "%.0f\n", $2 * 1024 }' /proc/meminfo)
+		PAGESIZE=1024
+	else
+		MEMTOTAL=$(sysctl -n hw.physmem64 2>/dev/null)
 
-	case "$MEMTOTAL" in
-	''|*[!0-9]*)
-		MEMTOTAL=$(sysctl -n hw.physmem 2>/dev/null)
-		;;
-	esac
+		case "$MEMTOTAL" in
+		''|*[!0-9]*)
+			MEMTOTAL=$(sysctl -n hw.physmem 2>/dev/null)
+			;;
+		esac
 
-	PAGESIZE=$(sysctl -n hw.pagesize 2>/dev/null)
+		PAGESIZE=$(sysctl -n hw.pagesize 2>/dev/null)
+	fi
 fi
 
 set -- -d

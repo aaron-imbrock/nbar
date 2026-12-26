@@ -24,8 +24,8 @@
 
 # Hardware settings.
 # DISK=/		# filesystem to monitor	
-# MIXER=outputs.master	# mixer to query
-# BATTERIES=bat0	# batteries to display
+# MIXER=outputs.master	# mixer to query (NetBSD only)
+# BATTERIES=all		# batteries to display (e.g. bat0,bat1)
 
 # Clock format (see date(1)).
 # DATEFMT='%a %H:%M'

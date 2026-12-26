@@ -3,7 +3,7 @@
 .Os
 .Sh NAME
 .Nm nbar
-.Nd system status bar for NetBSD
+.Nd system status bar for NetBSD and Debian
 .Sh SYNOPSIS
 .Nm
 .Op Fl b
@@ -23,7 +23,7 @@ and periodically refreshes the display.
 By default,
 .Nm
 reads its configuration from
- .Pa ~/.config/nbar/bar.rc .
+.Pa ~/.config/nbar/bar.rc .
 .Sh OPTIONS
 The following options are available:
 .Bl -tag -width Ds
@@ -61,9 +61,10 @@ Physical memory usage.
 .It Cm net
 Default-route IPv4 interface and address.
 .It Cm batt
-Charge and state of the first available battery.
+Charge and state of each selected battery.
 .It Cm vol
-Master audio volume.
+Master audio volume
+.Pq Nx only .
 .It Cm disk
 Filesystem usage.
 .It Cm clock
@@ -80,7 +81,7 @@ option.
 .It
 .Pa ~/.config/nbar/bar.rc .
 .It
-.Pa @SYSCONFDIR@/etc/nbar/bar.rc .
+.Pa @SYSCONFDIR@/nbar/bar.rc .
 .El
 .Pp
 If no configuration file is found, built-in defaults are used.
@@ -124,19 +125,21 @@ Maximum focused window title length.
 Default:
 .Dq 40 .
 .It Va DISK
-Mout point of the filesystem to monitor.
+Mount point of the filesystem to monitor.
 Default:
 .Pa / .
 .It Va BATTERIES
 Comma-separated list of batteries to monitor.
 Accepts individual battery identifiers
 .Pq e.g. bat0,bat1 ,
-.Dq or all ,
+or
+.Dq all
 to select all batteries.
 Default:
-.Dq bat0 .
+.Dq all .
 .It Va MIXER
-Audio mixer control.
+Audio mixer control
+.Pq Nx only .
 Default:
 .Dq outputs.master .
 .It Va DATEFMT
@@ -182,7 +185,7 @@ settings.
 .Bl -tag -width Ds
 .It Pa ~/.config/nbar/bar.rc
 User configuration file.
-.It Pa @SYSCONFDIR@/etc/nbar/bar.rc
+.It Pa @SYSCONFDIR@/nbar/bar.rc
 System-wide configuration file.
 .El
 .Sh EXAMPLES
@@ -205,8 +208,7 @@ requires
 .Xr awk 1 ,
 .Xr xprop 1 ,
 .Xr xdpyinfo 1 ,
-and standard
-.Nx system utilities.
+and standard system utilities.
 .Sh EXIT STATUS
 The
 .Nm
@@ -217,8 +219,7 @@ Successful termination.
 .It 1
 Invalid command-line arguments or configuration.
 .It 2
-.Xr lemonbar 1
-is unavailable.
+A required command is unavailable.
 .It 3
 .Xr lemonbar 1
 terminated unsuccessfully.

@@ -1,6 +1,6 @@
 # nbar
 
-`nbar` is a system status bar for NetBSD, written in POSIX shell. It
+`nbar` is a system status bar for NetBSD and Debian, written in POSIX shell. It
 displays system and desktop information using `lemonbar(1)`.
 
 ## Features
@@ -12,9 +12,14 @@ displays system and desktop information using `lemonbar(1)`.
 
 ## Requirements
 
-* NetBSD
+* NetBSD, or Debian (the `vol` field is NetBSD only)
 * X11
 * [`lemonbar`](https://github.com/LemonBoy/bar)
+
+On Debian:
+```
+# apt install lemonbar x11-utils xfonts-base make
+```
 
 ## Installation
 

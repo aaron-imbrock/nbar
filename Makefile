@@ -33,7 +33,10 @@ install:
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(PROG)
-	rm -f $(DESTDIR)$(MANDIR)/$(MAN)
+	rm -f $(DESTDIR)$(MANDIR)/man1/$(MAN)
 	rmdir $(DESTDIR)$(SYSCONFDIR)/nbar 2>/dev/null || :
+	@if [ -f $(DESTDIR)$(SYSCONFDIR)/nbar/$(CONF) ]; then \
+		echo "Kept $(DESTDIR)$(SYSCONFDIR)/nbar/$(CONF)"; \
+	fi
 
 .PHONY: all install uninstall
